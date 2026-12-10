@@ -61,7 +61,7 @@ PROVIDERS: dict[str, Provider] = {
         Provider("groq", "Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", "llama-3.3-70b-versatile", model_hint="llama"),
         Provider("openrouter", "OpenRouter (free models)", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
                  "meta-llama/llama-3.3-70b-instruct:free",
-                 {"HTTP-Referer": "https://tradex777.github.io/tradingwave7/", "X-Title": "TradingWave"}),
+                 {"HTTP-Referer": "https://tradex777.github.io/tradingwave7/", "X-Title": "TradingWave"}, model_hint=":free"),
         Provider("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", "llama-3.3-70b", model_hint="llama"),
         Provider("mistral", "Mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY", "mistral-small-latest", model_hint="small"),
         Provider("github", "GitHub Models", "https://models.github.ai/inference", "GITHUB_MODELS_TOKEN",
