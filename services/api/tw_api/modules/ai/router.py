@@ -7,6 +7,8 @@ an LLM draft that fails validation is discarded in favour of the rule-based pars
 
 from __future__ import annotations
 
+import logging
+
 import json
 from typing import Any
 
@@ -57,6 +59,14 @@ class DraftIn(BaseModel):
 
 def _llm_draft(prompt: str) -> dict[str, Any] | None:
     try:
+        return _llm_draft_inner(prompt)
+    except Exception as exc:  # never let an LLM quirk break drafting; rule-based takes over
+        logging.getLogger("tw_api.ai").exception("LLM draft failed")
+        return {"_trace": {"attempts": [], "rejected": f"{type(exc).__name__}: {str(exc)[:160]}"}}
+
+
+def _llm_draft_inner(prompt: str) -> dict[str, Any] | None:
+    try:
         data, trace = gateway.complete_json(_system_prompt(), prompt)
     except AllProvidersExhausted as exc:
         return {"_trace": {"attempts": exc.attempts}}
@@ -96,6 +106,8 @@ def strategy_draft(body: DraftIn, ctx: Ctx = Depends(require(WRITE))) -> dict[st
         "llm_used": llm_used,
         "provider": trace.get("label") if llm_used else None,
         "model": trace.get("model") if llm_used else None,
+        "llm_note": None if llm_used else (trace.get("rejected") or "; ".join(
+            f"{a['provider']}: {a.get('error') or a.get('skipped')}" for a in trace.get("attempts", [])) or None),
     }
 
 
