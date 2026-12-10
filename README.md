@@ -123,7 +123,7 @@ WaveAI drafts strategies through an LLM gateway (`services/api/tw_api/modules/ai
 |---|---|---|---|
 | 1 | Google Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash` |
 | 2 | Groq | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
-| 3 | OpenRouter (free models) | `OPENROUTER_API_KEY` | `meta-llama/llama-3.3-70b-instruct:free` |
+| 3 | OpenRouter (free models) | `OPENROUTER_API_KEY` | `google/gemma-4-31b-it:free` |
 | 4 | Cerebras | `CEREBRAS_API_KEY` | `llama-3.3-70b` |
 | 5 | Mistral | `MISTRAL_API_KEY` | `mistral-small-latest` |
 | 6 | GitHub Models | `GITHUB_MODELS_TOKEN` | `openai/gpt-4o-mini` |
