@@ -78,3 +78,28 @@ def test_providers_endpoint_never_leaks_keys(user, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "super-secret-value")
     body = user.get("/ai/providers").text
     assert "super-secret-value" not in body
+
+
+def test_retired_model_404_switches_to_listed_model(monkeypatch):
+    import json
+
+    import httpx
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    monkeypatch.setenv("LLM_PRIORITY", "gemini")
+    gw._RESOLVED.clear()
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "models/text-embedding-004"}, {"id": "models/gemini-3-flash"}]})
+        model = json.loads(req.content)["model"]
+        seen.append(model)
+        if model == "gemini-2.5-flash":
+            return httpx.Response(404, json={"error": "not found"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"dsl": {}}'}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        data, trace = gateway.complete_json("sys", "user", client=c)
+    assert seen == ["gemini-2.5-flash", "gemini-3-flash"]
+    assert trace["model"] == "gemini-3-flash"
+    gw._RESOLVED.clear()

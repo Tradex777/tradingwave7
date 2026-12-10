@@ -39,6 +39,7 @@ class Provider:
     key_env: str
     default_model: str
     extra_headers: dict[str, str] = field(default_factory=dict)
+    model_hint: str = ""  # substring used to pick a replacement when the default model is retired (404)
 
     @property
     def api_key(self) -> str | None:
@@ -46,20 +47,23 @@ class Provider:
 
     @property
     def model(self) -> str:
-        return os.environ.get(f"{self.id.upper()}_MODEL") or self.default_model
+        return os.environ.get(f"{self.id.upper()}_MODEL") or _RESOLVED.get(self.id) or self.default_model
+
+
+_RESOLVED: dict[str, str] = {}  # provider id -> model discovered via /models after a 404
 
 
 PROVIDERS: dict[str, Provider] = {
     p.id: p
     for p in (
         Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY",
-                 "gemini-2.5-flash"),
-        Provider("groq", "Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", "llama-3.3-70b-versatile"),
+                 "gemini-2.5-flash", model_hint="flash"),
+        Provider("groq", "Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", "llama-3.3-70b-versatile", model_hint="llama"),
         Provider("openrouter", "OpenRouter (free models)", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
                  "meta-llama/llama-3.3-70b-instruct:free",
                  {"HTTP-Referer": "https://tradex777.github.io/tradingwave7/", "X-Title": "TradingWave"}),
-        Provider("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", "llama-3.3-70b"),
-        Provider("mistral", "Mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY", "mistral-small-latest"),
+        Provider("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", "llama-3.3-70b", model_hint="llama"),
+        Provider("mistral", "Mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY", "mistral-small-latest", model_hint="small"),
         Provider("github", "GitHub Models", "https://models.github.ai/inference", "GITHUB_MODELS_TOKEN",
                  "openai/gpt-4o-mini"),
     )
@@ -68,8 +72,10 @@ DEFAULT_PRIORITY = "gemini,groq,openrouter,cerebras,mistral,github"
 
 
 class ProviderError(Exception):
-    def __init__(self, msg: str, *, exhausted: bool = False, retry_after: float | None = None) -> None:
+    def __init__(self, msg: str, *, exhausted: bool = False, retry_after: float | None = None,
+                 model_missing: bool = False) -> None:
         super().__init__(msg)
+        self.model_missing = model_missing
         self.exhausted = exhausted
         self.retry_after = retry_after
 
@@ -139,6 +145,8 @@ class LLMGateway:
                                 retry_after=float(ra) if ra and ra.replace(".", "", 1).isdigit() else None)
         if r.status_code in (401, 403):
             raise ProviderError(f"auth rejected ({r.status_code})", exhausted=True, retry_after=3600)
+        if r.status_code == 404:
+            raise ProviderError("model not found (404)", model_missing=True)
         if r.status_code >= 500:
             raise ProviderError(f"server error ({r.status_code})")
         if r.status_code >= 400:
@@ -167,7 +175,13 @@ class LLMGateway:
                     continue
                 t0 = time.perf_counter()
                 try:
-                    raw = self._call(p, messages, client)
+                    try:
+                        raw = self._call(p, messages, client)
+                    except ProviderError as exc:
+                        # Free-tier model names get retired: discover a current one and retry once.
+                        if not exc.model_missing or not self._resolve_model(p, client):
+                            raise
+                        raw = self._call(p, messages, client)
                     data = _parse_json(raw)
                 except ProviderError as exc:
                     self._fail(p, exc)
@@ -183,6 +197,26 @@ class LLMGateway:
             if own:
                 client.close()
         raise AllProvidersExhausted(attempts)
+
+    def _resolve_model(self, p: Provider, client: httpx.Client) -> bool:
+        """After a 404, list the provider's models and switch to one matching its hint. Returns True on a switch."""
+        if os.environ.get(f"{p.id.upper()}_MODEL") or not p.model_hint:
+            return False
+        try:
+            r = client.get(f"{p.base_url}/models", headers={"Authorization": f"Bearer {p.api_key}", **p.extra_headers},
+                           timeout=self._timeout())
+            ids = [str(m.get("id", "")) for m in r.json().get("data", [])] if r.status_code == 200 else []
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return False
+        ids = [i.split("/", 1)[1] if i.startswith("models/") else i for i in ids]
+        bad = ("embed", "image", "tts", "audio", "vision", "live", "guard", "preview", "exp", "thinking")
+        cands = [i for i in ids if p.model_hint in i.lower() and not any(b in i.lower() for b in bad) and i != p.model]
+        if not cands:
+            return False
+        cands.sort(key=lambda i: ("lite" in i, "latest" not in i, i), reverse=False)
+        _RESOLVED[p.id] = cands[0]
+        log.warning("LLM provider %s: model not found, switched to %s", p.id, cands[0])
+        return True
 
     def _fail(self, p: Provider, exc: ProviderError) -> None:
         with self._lock:
