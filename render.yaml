@@ -1,0 +1,18 @@
+# Render Blueprint for the API (free plan suitable for demos only).
+services:
+  - type: web
+    name: tradingwave-api
+    runtime: docker
+    dockerfilePath: services/api/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: TW_ENV
+        value: demo
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://tradex777.github.io
+      - key: DATA_ENCRYPTION_KEY
+        sync: false  # 32-byte base64 key; set in the Render dashboard (KMS in production)
