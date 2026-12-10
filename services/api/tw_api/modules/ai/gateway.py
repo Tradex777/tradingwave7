@@ -130,6 +130,9 @@ class LLMGateway:
 
     # -------------------------------------------------------------- calls
     def _call(self, p: Provider, messages: list[dict[str, str]], client: httpx.Client) -> str:
+        if not (p.api_key or "").isascii():
+            # A key copied from a masked field (bullets) can never authenticate.
+            raise ProviderError("key contains non-ASCII characters (masked copy?)", exhausted=True, retry_after=3600)
         headers = {"Authorization": f"Bearer {p.api_key}", "Content-Type": "application/json", **p.extra_headers}
         body = {"model": p.model, "messages": messages, "temperature": 0.1,
                 "response_format": {"type": "json_object"}}
