@@ -114,3 +114,23 @@ Diagrams are written in [Mermaid](https://mermaid.js.org/) and render directly o
 ## License
 
 Proprietary. Copyright © 2026 TradingWave. All rights reserved. See [LICENSE](LICENSE).
+
+## WaveAI: free LLM failover chain
+
+WaveAI drafts strategies through an LLM gateway (`services/api/tw_api/modules/ai/gateway.py`) that tries free-tier providers in priority order and switches automatically when one runs out of quota:
+
+| Priority | Provider | Key env var | Default model (override with `<ID>_MODEL`) |
+|---|---|---|---|
+| 1 | Google Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash` |
+| 2 | Groq | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| 3 | OpenRouter (free models) | `OPENROUTER_API_KEY` | `meta-llama/llama-3.3-70b-instruct:free` |
+| 4 | Cerebras | `CEREBRAS_API_KEY` | `llama-3.3-70b` |
+| 5 | Mistral | `MISTRAL_API_KEY` | `mistral-small-latest` |
+| 6 | GitHub Models | `GITHUB_MODELS_TOKEN` | `openai/gpt-4o-mini` |
+| 7 | Rule-based parser | — | always on, no key |
+
+- Reorder or trim with `LLM_PRIORITY=groq,gemini,...`. Providers without a key are skipped.
+- A 429/402/quota error puts a provider on cooldown (`LLM_COOLDOWN_SECONDS`, default 900, or longer if the provider sends `Retry-After`); timeouts and 5xx get a 60-second cooldown; the request moves straight to the next provider.
+- Every LLM draft must pass the Strategy DSL validator; invalid output is discarded and the rule-based parser answers instead.
+- `GET /api/v1/ai/providers` shows the live chain (never keys); the WaveAI page shows it too, and each draft is labelled with the provider and model that wrote it.
+- The gateway has no tools: AI can't save, deploy, trade or change risk limits.

@@ -53,7 +53,9 @@ export interface Strategy {
 }
 export interface StrategyVersion { version: number; dsl: StrategyDSL; created_at: string; [k: string]: unknown }
 export interface ValidateResult { valid: boolean; errors: (string | { loc?: unknown; msg?: string })[]; preview: string }
-export interface AiDraft { dsl: StrategyDSL; preview: string; needs_input: string[] }
+export interface AiDraft { dsl: StrategyDSL; preview: string; needs_input: string[]; assumptions?: string[]; engine?: string; llm_used?: boolean; provider?: string | null; model?: string | null }
+export interface AiProvider { rank: number; id: string; label: string; model: string; configured: boolean; state: "ready" | "cooldown" | "no_key"; cooldown_seconds_left: number; successes: number; failures: number; last_error: string | null }
+export interface AiProviders { chain: AiProvider[]; fallback: string; active: string }
 export interface IndicatorParam { name: string; type: string; default: number | string }
 export interface Indicator { name: string; label: string; params: IndicatorParam[]; outputs: string[] }
 export interface Instrument { symbol: string; exchange: string; segment: string; lot_size: number; tick_size: number }
@@ -215,7 +217,10 @@ export const api = {
     validate: (dsl: unknown) => request<ValidateResult>("/strategies/validate", { method: "POST", json: { dsl } }),
   },
 
-  ai: { draft: (prompt: string) => request<AiDraft>("/ai/strategy-draft", { method: "POST", json: { prompt } }) },
+  ai: {
+    draft: (prompt: string) => request<AiDraft>("/ai/strategy-draft", { method: "POST", json: { prompt } }),
+    providers: () => request<AiProviders>("/ai/providers"),
+  },
 
   indicators: async () => list<Indicator>(await request<unknown>("/indicators")),
   instruments: async (q: string) => list<Instrument>(await request<unknown>(`/instruments${qs({ q })}`)),

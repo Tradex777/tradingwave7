@@ -3,6 +3,7 @@ import { useState } from "react";
 import { AlertTriangle, Sparkles, Wand2 } from "lucide-react";
 import { api, errMsg, type AiDraft, type StrategyDSL } from "@/lib/api";
 import { ErrorBox } from "@/components/ui";
+import { EngineBadge } from "@/components/ProviderChain";
 
 const examples = [
   "Buy RELIANCE on 15m when EMA 9 crosses above EMA 21, exit on cross below, 1% stop loss, 2% target",
@@ -43,6 +44,7 @@ export function AiTab({ onApply }: { onApply: (dsl: StrategyDSL) => void }) {
         <h3 className="text-sm font-semibold">Draft preview</h3>
         {!draft ? <p className="mt-3 text-sm text-subtle">Your drafted rules will appear here.</p> : (
           <div className="mt-3 space-y-4">
+            <EngineBadge engine={draft.engine} provider={draft.provider} model={draft.model} />
             <p className="whitespace-pre-wrap text-sm leading-relaxed">{draft.preview}</p>
             {draft.needs_input?.length > 0 && (
               <div className="rounded-xl border border-warn/40 bg-warn/10 p-3">

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowUp, Bot, Save, User } from "lucide-react";
 import { api, errMsg, type AiDraft } from "@/lib/api";
 import { PageHeader } from "@/components/ui";
+import { EngineBadge, ProviderChain } from "@/components/ProviderChain";
 
 type Msg = { role: "user" | "ai"; text: string; draft?: AiDraft; error?: boolean };
 const starters = [
@@ -40,6 +41,7 @@ export default function WaveAIPage() {
         <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />
         <span><strong>Not investment advice.</strong> WaveAI drafts rules from your description only. It doesn&apos;t recommend securities, predict prices or place orders.</span>
       </div>
+      <ProviderChain refreshKey={msgs.length} />
       <div className="panel flex min-h-0 flex-1 flex-col">
         <div className="flex-1 space-y-5 overflow-y-auto p-5" aria-live="polite" aria-busy={busy}>
           {msgs.length === 0 && (
@@ -63,7 +65,8 @@ export default function WaveAIPage() {
                   </div>
                 ) : null}
                 {m.draft && (
-                  <div className="mt-3 flex flex-wrap gap-2">
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <EngineBadge engine={m.draft.engine} provider={m.draft.provider} model={m.draft.model} />
                     {saved[i] ? <Link href={`/app/strategies/edit?id=${encodeURIComponent(saved[i])}`} className="btn-ghost h-8 px-2.5 text-xs">Open in builder</Link>
                       : <button onClick={() => save(i, m.draft!)} className="btn-primary h-8 px-2.5 text-xs"><Save size={12} /> Save as strategy</button>}
                     <details className="w-full">
