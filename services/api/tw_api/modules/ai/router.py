@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 
+from wave_core.instruments import INSTRUMENTS
+
 import json
 from typing import Any
 
@@ -46,7 +48,7 @@ def _system_prompt() -> str:
         '"assumptions": [defaults you applied]}.\n'
         "Rules: operands are {\"ind\": name, \"params\": {...}, \"output\"?: name} or {\"value\": number} or {\"price\": \"close|open|high|low\"}; "
         "ops are >, <, >=, <=, crosses_above, crosses_below; logic is AND or OR; timeframes 1m,3m,5m,15m,30m,1h,1d; "
-        "instruments look like NSE:RELIANCE, NSE:NIFTY-FUT, BSE:TCS; sizing.mode is pct_capital, fixed_qty or fixed_amount. "
+        f"instruments MUST be chosen from this list only: {', '.join(INSTRUMENTS)}; sizing.mode is pct_capital, fixed_qty or fixed_amount. "
         f"Available indicators: {inds}.\n"
         "Never promise returns, never give investment advice, never add live-trading or broker instructions.\n"
         f"Example: {json.dumps(_EXAMPLE)}"
@@ -65,12 +67,34 @@ def _llm_draft(prompt: str) -> dict[str, Any] | None:
         return {"_trace": {"attempts": [], "rejected": f"{type(exc).__name__}: {str(exc)[:160]}"}}
 
 
+def _fix_instruments(dsl: dict[str, Any]) -> list[str]:
+    """Map near-miss symbols (NSE:NIFTY-FUT, NIFTY, NSE:NIFTY) onto the instrument master; returns notes."""
+    notes: list[str] = []
+    out = []
+    for sym in dsl.get("instruments") or []:
+        s = str(sym).strip().upper()
+        if s in INSTRUMENTS:
+            out.append(s)
+            continue
+        base = s.split(":", 1)[-1]
+        cands = [k for k in INSTRUMENTS if k.split(":", 1)[1] in (base, f"{base}-FUT", base.replace("50", "") + "-FUT")]
+        if cands:
+            out.append(cands[0])
+            notes.append(f"Mapped {sym} to {cands[0]} from the instrument master")
+        else:
+            out.append(s)
+    if out:
+        dsl["instruments"] = out
+    return notes
+
+
 def _llm_draft_inner(prompt: str) -> dict[str, Any] | None:
     try:
         data, trace = gateway.complete_json(_system_prompt(), prompt)
     except AllProvidersExhausted as exc:
         return {"_trace": {"attempts": exc.attempts}}
     dsl = data.get("dsl") if isinstance(data.get("dsl"), dict) else data
+    fixes = _fix_instruments(dsl) if isinstance(dsl, dict) else []
     v = validate_dsl(dsl)
     if not v.valid:
         trace["rejected"] = "failed validation: " + "; ".join(str(e) for e in v.errors[:3])
@@ -80,7 +104,7 @@ def _llm_draft_inner(prompt: str) -> dict[str, Any] | None:
         "dsl": dsl,
         "preview": v.preview,
         "needs_input": needs,
-        "assumptions": [str(x) for x in data.get("assumptions", []) if x][:10],
+        "assumptions": ([str(x) for x in data.get("assumptions", []) if x] + fixes)[:10],
         "valid": not needs,
         "errors": [],
         "_trace": trace,
