@@ -40,6 +40,7 @@ class Provider:
     default_model: str
     extra_headers: dict[str, str] = field(default_factory=dict)
     model_hint: str = ""  # substring used to pick a replacement when the default model is retired (404)
+    rotate_on_limit: bool = False  # on 429, try other models matching model_hint before cooling the provider down
 
     @property
     def api_key(self) -> str | None:
@@ -61,7 +62,7 @@ PROVIDERS: dict[str, Provider] = {
         Provider("groq", "Groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY", "llama-3.3-70b-versatile", model_hint="llama"),
         Provider("openrouter", "OpenRouter (free models)", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
                  "google/gemma-4-31b-it:free",
-                 {"HTTP-Referer": "https://tradex777.github.io/tradingwave7/", "X-Title": "TradingWave"}, model_hint=":free"),
+                 {"HTTP-Referer": "https://tradex777.github.io/tradingwave7/", "X-Title": "TradingWave"}, model_hint=":free", rotate_on_limit=True),
         Provider("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", "llama-3.3-70b", model_hint="llama"),
         Provider("mistral", "Mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY", "mistral-small-latest", model_hint="small"),
         Provider("github", "GitHub Models", "https://models.github.ai/inference", "GITHUB_MODELS_TOKEN",
@@ -73,8 +74,9 @@ DEFAULT_PRIORITY = "gemini,groq,openrouter,cerebras,mistral,github"
 
 class ProviderError(Exception):
     def __init__(self, msg: str, *, exhausted: bool = False, retry_after: float | None = None,
-                 model_missing: bool = False) -> None:
+                 model_missing: bool = False, rate_limited: bool = False) -> None:
         super().__init__(msg)
+        self.rate_limited = rate_limited
         self.model_missing = model_missing
         self.exhausted = exhausted
         self.retry_after = retry_after
@@ -93,6 +95,8 @@ class LLMGateway:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._health: dict[str, _Health] = {pid: _Health() for pid in PROVIDERS}
+        self._model_cache: dict[str, tuple[float, list[str]]] = {}
+        self._model_cooldown: dict[tuple[str, str], float] = {}
 
     # -------------------------------------------------------------- config
     @staticmethod
@@ -127,14 +131,17 @@ class LLMGateway:
     def reset(self) -> None:
         with self._lock:
             self._health = {pid: _Health() for pid in PROVIDERS}
+            self._model_cache = {}
+            self._model_cooldown = {}
+            _RESOLVED.clear()
 
     # -------------------------------------------------------------- calls
-    def _call(self, p: Provider, messages: list[dict[str, str]], client: httpx.Client) -> str:
+    def _call(self, p: Provider, messages: list[dict[str, str]], client: httpx.Client, model: str | None = None) -> str:
         if not (p.api_key or "").isascii():
             # A key copied from a masked field (bullets) can never authenticate.
             raise ProviderError("key contains non-ASCII characters (masked copy?)", exhausted=True, retry_after=3600)
         headers = {"Authorization": f"Bearer {p.api_key}", "Content-Type": "application/json", **p.extra_headers}
-        body = {"model": p.model, "messages": messages, "temperature": 0.1,
+        body = {"model": model or p.model, "messages": messages, "temperature": 0.1,
                 "response_format": {"type": "json_object"}}
         try:
             r = client.post(f"{p.base_url}/chat/completions", headers=headers, json=body, timeout=self._timeout())
@@ -144,7 +151,7 @@ class LLMGateway:
             raise ProviderError(f"network: {type(exc).__name__}") from exc
         if r.status_code == 429 or r.status_code == 402:
             ra = r.headers.get("retry-after")
-            raise ProviderError(f"quota/rate limit ({r.status_code})", exhausted=True,
+            raise ProviderError(f"quota/rate limit ({r.status_code})", exhausted=True, rate_limited=r.status_code == 429,
                                 retry_after=float(ra) if ra and ra.replace(".", "", 1).isdigit() else None)
         if r.status_code in (401, 403):
             raise ProviderError(f"auth rejected ({r.status_code})", exhausted=True, retry_after=3600)
@@ -182,9 +189,12 @@ class LLMGateway:
                         raw = self._call(p, messages, client)
                     except ProviderError as exc:
                         # Free-tier model names get retired: discover a current one and retry once.
-                        if not exc.model_missing or not self._resolve_model(p, client):
+                        if exc.model_missing and self._resolve_model(p, client):
+                            raw = self._call(p, messages, client)
+                        elif exc.rate_limited and p.rotate_on_limit:
+                            raw = self._rotate(p, messages, client, exc, attempts)
+                        else:
                             raise
-                        raw = self._call(p, messages, client)
                     data = _parse_json(raw)
                 except ProviderError as exc:
                     self._fail(p, exc)
@@ -200,6 +210,52 @@ class LLMGateway:
             if own:
                 client.close()
         raise AllProvidersExhausted(attempts)
+
+    def _free_models(self, p: Provider, client: httpx.Client) -> list[str]:
+        """Models matching the provider's hint, cached for an hour (OpenRouter's free list changes often)."""
+        cached = self._model_cache.get(p.id)
+        if cached and cached[0] > time.time():
+            return cached[1]
+        try:
+            r = client.get(f"{p.base_url}/models", headers={"Authorization": f"Bearer {p.api_key}", **p.extra_headers},
+                           timeout=self._timeout())
+            ids = [str(m.get("id", "")) for m in r.json().get("data", [])] if r.status_code == 200 else []
+        except (httpx.HTTPError, ValueError, AttributeError):
+            ids = []
+        bad = ("embed", "image", "tts", "audio", "guard", "toolcall", "1.7b", "nano")
+        ids = [i for i in ids if p.model_hint in i.lower() and not any(b in i.lower() for b in bad)]
+        self._model_cache[p.id] = (time.time() + 3600, ids)
+        return ids
+
+    def _rotate(self, p: Provider, messages: list[dict[str, str]], client: httpx.Client, first: ProviderError,
+                attempts: list[dict[str, Any]]) -> str:
+        """The current model is rate-limited: try up to 3 other matching models, remembering the one that answers."""
+        now = time.time()
+        with self._lock:
+            self._model_cooldown[(p.id, p.model)] = now + 300
+        last = first
+        tried = 0
+        for m in self._free_models(p, client):
+            if tried >= 3:
+                break
+            if self._model_cooldown.get((p.id, m), 0) > now:
+                continue
+            tried += 1
+            try:
+                raw = self._call(p, messages, client, model=m)
+            except ProviderError as exc:
+                attempts.append({"provider": p.id, "model": m, "error": str(exc)})
+                with self._lock:
+                    self._model_cooldown[(p.id, m)] = now + 300
+                last = exc
+                if not (exc.rate_limited or exc.model_missing or "server error" in str(exc) or exc.args[0] == "timeout"):
+                    raise
+                continue
+            if not os.environ.get(f"{p.id.upper()}_MODEL"):
+                _RESOLVED[p.id] = m
+            log.warning("LLM provider %s: rotated to %s after rate limit", p.id, m)
+            return raw
+        raise last
 
     def _resolve_model(self, p: Provider, client: httpx.Client) -> bool:
         """After a 404, list the provider's models and switch to one matching its hint. Returns True on a switch."""

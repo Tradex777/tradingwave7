@@ -21,7 +21,7 @@ def _clean(monkeypatch):
 
 
 def _fake(behaviour: dict[str, object], calls: list[str]):
-    def call(self, p, messages, client):  # noqa: ANN001
+    def call(self, p, messages, client, model=None):  # noqa: ANN001
         calls.append(p.id)
         b = behaviour[p.id]
         if isinstance(b, Exception):
@@ -103,3 +103,23 @@ def test_retired_model_404_switches_to_listed_model(monkeypatch):
     assert seen == ["gemini-2.5-flash", "gemini-3-flash"]
     assert trace["model"] == "gemini-3-flash"
     gw._RESOLVED.clear()
+
+
+def test_openrouter_rotates_free_models_on_429(monkeypatch):
+    import json as _json
+    monkeypatch.setenv("LLM_PRIORITY", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setattr(gateway, "_free_models", lambda p, c: ["a/busy:free", "b/ok:free"])
+    seen: list[str] = []
+
+    def call(self, p, messages, client, model=None):  # noqa: ANN001
+        m = model or p.model
+        seen.append(m)
+        if m != "b/ok:free":
+            raise ProviderError("quota/rate limit (429)", exhausted=True, rate_limited=True)
+        return _json.dumps({"dsl": EMA_DSL})
+
+    monkeypatch.setattr(gw.LLMGateway, "_call", call)
+    data, trace = gateway.complete_json("s", "u")
+    assert trace["provider"] == "openrouter" and trace["model"] == "b/ok:free"
+    assert seen[0] == "google/gemma-4-31b-it:free" and "b/ok:free" in seen
