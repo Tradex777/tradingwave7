@@ -10,7 +10,7 @@ Configuration (environment):
   <ID>_API_KEY        key for each provider (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, CEREBRAS_API_KEY,
                       MISTRAL_API_KEY, GITHUB_MODELS_TOKEN)
   <ID>_MODEL          optional model override per provider (e.g. GROQ_MODEL=llama-3.1-8b-instant)
-  LLM_TIMEOUT_SECONDS request timeout per provider (default 20)
+  LLM_TIMEOUT_SECONDS request timeout per provider (default 45)
   LLM_COOLDOWN_SECONDS cooldown after a quota/rate-limit hit (default 900; a Retry-After header wins when larger)
 
 Safety: the gateway only returns text. It has no tools and no access to orders, brokers or risk limits.
@@ -102,7 +102,7 @@ class LLMGateway:
 
     @staticmethod
     def _timeout() -> float:
-        return float(os.environ.get("LLM_TIMEOUT_SECONDS", "20"))
+        return float(os.environ.get("LLM_TIMEOUT_SECONDS", "45"))
 
     @staticmethod
     def _cooldown() -> float:
